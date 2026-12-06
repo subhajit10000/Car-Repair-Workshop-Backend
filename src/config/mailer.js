@@ -25,6 +25,12 @@ const getTransporter = () => {
             user: SMTP_USER,
             pass: SMTP_PASS,
         },
+        // Fail fast. nodemailer's defaults wait up to 2 minutes for an
+        // unreachable SMTP server, which used to freeze any request awaiting
+        // an email (e.g. sending a chat message).
+        connectionTimeout: 8000,
+        greetingTimeout: 8000,
+        socketTimeout: 15000,
     });
 
     return transporter;
@@ -792,14 +798,15 @@ const simpleEmailTemplate = ({
 </div>
 `;
 
-const sendMailSafely = async ({ to, subject, html, text }) => {
+const sendMailSafely = async ({ to, subject, html, text, attachments }) => {
   const mailer = getTransporter();
   await mailer.sendMail({
-    from: `"Car Detailing" <${process.env.SMTP_USER}>` || process.env.EMAIL_FROM,
+    from: `"Car Detailing" <${process.env.EMAIL_FROM || process.env.SMTP_USER}>`,
     to,
     subject,
     html,
     text,
+    ...(attachments?.length && { attachments }),
   });
 };
 
@@ -881,6 +888,8 @@ const sendAppointmentStatusEmail = async ({
 };
 
 // Feature 4: invoice email, sent once the repair is marked COMPLETED.
+// One single email: the invoice summary in the body AND the PDF attached.
+// (Previously this sent two separate emails, and the PDF one was easy to miss.)
 const sendInvoiceEmail = async ({
   to,
   name,
@@ -889,41 +898,35 @@ const sendInvoiceEmail = async ({
   serviceNames = [],
   attachmentBuffer,
 }) => {
+  const finalCost = appointment.finalCost ?? appointment.estimatedCost ?? 0;
   await sendMailSafely({
     to,
-    subject: `Invoice ${appointment.invoiceNumber} — Car Detailing`,
+    subject: `Your invoice ${appointment.invoiceNumber} — Car Detailing`,
     html: simpleEmailTemplate({
       heading: "Your Invoice Is Ready",
       greetingName: name,
       bodyLines: [
-        `Your service at <strong style="color:#fbbf24;">${workshopName}</strong> is complete. Your invoice is attached as a PDF.`,
+        `Your service at <strong style="color:#fbbf24;">${workshopName}</strong> is complete and your payment has been received in full. Thank you! Your invoice is attached to this email as a PDF.`,
       ],
       rows: [
         ["Invoice No.", appointment.invoiceNumber],
         ["Services", serviceNames.join(", ") || "—"],
         ["Estimated Cost", `₹${appointment.estimatedCost ?? 0}`],
-        ["Final Cost", `₹${appointment.finalCost ?? appointment.estimatedCost ?? 0}`],
+        ["Final Cost", `₹${finalCost}`],
+        ["Payment Status", "Paid in full"],
       ],
     }),
-    text: `Your invoice ${appointment.invoiceNumber} is ready. Final cost: ₹${appointment.finalCost ?? appointment.estimatedCost ?? 0}.`,
+    text: `Your service is complete and payment received in full. Invoice ${appointment.invoiceNumber} (final cost ₹${finalCost}) is attached as a PDF.`,
+    attachments: attachmentBuffer
+      ? [
+          {
+            filename: `${appointment.invoiceNumber}.pdf`,
+            content: attachmentBuffer,
+            contentType: "application/pdf",
+          },
+        ]
+      : undefined,
   });
-
-  if (attachmentBuffer) {
-    const mailer = getTransporter();
-    await mailer.sendMail({
-      from: `"Car Detailing" <${process.env.SMTP_USER}>` || process.env.EMAIL_FROM,
-      to,
-      subject: `Invoice ${appointment.invoiceNumber} (PDF) — Car Detailing`,
-      text: "Your invoice PDF is attached.",
-      attachments: [
-        {
-          filename: `${appointment.invoiceNumber}.pdf`,
-          content: attachmentBuffer,
-          contentType: "application/pdf",
-        },
-      ],
-    });
-  }
 };
 
 // Feature 8: OTP for changing profile email/phone.

@@ -7,7 +7,7 @@ import Service from "../models/service.model.js";
 import Inventory from "../models/inventory.model.js";
 
 const getManagedWorkshop=async(userId)=>{
-  const workshop=await Workshop.findOne({manager:userId,isActive:true}).populate("services","name category startingPrice estimatedTime").populate("employees","firstName lastName email phone role profilePicture");
+  const workshop=await Workshop.findOne({manager:userId,isActive:{$ne:false}}).populate("services","name category startingPrice estimatedTime").populate("employees","firstName lastName email phone role profilePicture");
   if(!workshop) throw new ApiError(404,"You are not assigned as manager of an active workshop.");
   return workshop;
 };
@@ -16,7 +16,7 @@ const getMyWorkshop=asyncHandler(async(req,res)=>sendResponse(res,200,"Workshop 
 
 const addServiceToWorkshop=asyncHandler(async(req,res)=>{
   const {serviceId}=req.body; const w=await getManagedWorkshop(req.user._id);
-  const s=await Service.findOne({_id:serviceId,isActive:true}); if(!s) throw new ApiError(404,"Service not found.");
+  const s=await Service.findOne({_id:serviceId,isActive:{$ne:false}}); if(!s) throw new ApiError(404,"Service not found.");
   if(!w.services.some(item=>(item._id||item).toString()===serviceId)) w.services.push(serviceId);
   await w.save(); await Service.updateOne({_id:serviceId},{$addToSet:{availableAt:w._id}});
   return sendResponse(res,200,"Service added to workshop",w);

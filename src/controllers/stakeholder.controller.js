@@ -1,3 +1,5 @@
+import mongoose from "mongoose";
+import logger from "../utils/logger.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import ApiError from "../utils/ApiError.js";
 import sendResponse from "../helpers/response.js";
@@ -21,6 +23,36 @@ const getWorkshopAppointments = asyncHandler(async (req, res) => {
     .populate("services", "name startingPrice estimatedTime")
     .populate("assignedMechanic", "firstName lastName email")
     .sort({ appointmentDate: 1, createdAt: -1 });
+
+  // The service advisor's chat list also shows the last message and how many
+  // customer messages are still unread for each repair.
+  if (req.user.role === "SERVICE_ADVISOR") {
+    const ids = appointments.map((a) => a._id);
+    const [lasts, unreads] = await Promise.all([
+      Message.aggregate([
+        { $match: { appointment: { $in: ids } } },
+        { $sort: { createdAt: -1 } },
+        { $group: { _id: "$appointment", text: { $first: "$text" }, hasImage: { $first: { $gt: [{ $strLenCP: { $ifNull: ["$image.url", ""] } }, 0] } }, createdAt: { $first: "$createdAt" } } },
+      ]),
+      Message.aggregate([
+        { $match: { appointment: { $in: ids }, senderRole: "CUSTOMER", readByStaff: false } },
+        { $group: { _id: "$appointment", n: { $sum: 1 } } },
+      ]),
+    ]);
+    const lastMap = new Map(lasts.map((l) => [String(l._id), l]));
+    const unreadMap = new Map(unreads.map((u) => [String(u._id), u.n]));
+    const withChat = appointments.map((a) => {
+      const obj = a.toObject();
+      const l = lastMap.get(String(a._id));
+      obj.chat = {
+        lastMessage: l ? { text: l.text, hasImage: l.hasImage, createdAt: l.createdAt } : null,
+        unreadCount: unreadMap.get(String(a._id)) || 0,
+      };
+      return obj;
+    });
+    return sendResponse(res, 200, "Appointments fetched", withChat);
+  }
+
   return sendResponse(res, 200, "Appointments fetched", appointments);
 });
 
@@ -97,25 +129,31 @@ const sendAdvisorMessage = asyncHandler(async (req, res) => {
   return sendResponse(res, 200, "Email sent to customer.");
 });
 
-// Chat between a customer and the staff on their repair (service advisor or
-// the assigned mechanic). Text and photos only. Everything is stored as a
-// Message keyed by appointment, so both sides see one shared thread.
+// Chat between a customer and their repair's SERVICE_ADVISOR only. Text and
+// photos only. Everything is stored as a Message keyed by appointment, so both
+// sides see one shared thread. Mechanics / managers / admins are not part of it.
 const canAccessThread = (user, appointment) => {
   const wsId = appointment.workshop?._id || appointment.workshop;
-  if (appointment.user.toString() === user._id.toString()) return true;
-  if (user.role === "ADMIN") return true;
-  if (["WORKSHOP_MANAGER", "SERVICE_ADVISOR"].includes(user.role)) {
+  if (user.role === "CUSTOMER") return appointment.user.toString() === user._id.toString();
+  if (user.role === "SERVICE_ADVISOR") {
     return Boolean(user.workshop) && user.workshop.toString() === wsId.toString();
-  }
-  if (user.role === "MECHANIC") {
-    return appointment.assignedMechanic?.toString() === user._id.toString();
   }
   return false;
 };
 
+// Runs a best-effort side effect (an email) but never lets it hold up, or fail,
+// the request. On Vercel a function is frozen once the response is sent, so we
+// can't fire-and-forget; instead wait for it at most `ms`.
+const bestEffort = (promise, ms = 4000) =>
+  Promise.race([
+    Promise.resolve(promise).catch(() => {}),
+    new Promise((resolve) => setTimeout(resolve, ms)),
+  ]);
+
 const sendCustomerMessage = asyncHandler(async (req, res) => {
-  const { text = "", subject = "" } = req.body;
-  const trimmedText = text?.trim() || "";
+  // Express 5 leaves req.body undefined when nothing parsed it.
+  const { text = "", subject = "" } = req.body || {};
+  const trimmedText = typeof text === "string" ? text.trim() : "";
 
   if (!trimmedText && !req.file) {
     throw new ApiError(400, "Add a message or an image.");
@@ -123,11 +161,11 @@ const sendCustomerMessage = asyncHandler(async (req, res) => {
 
   const appointment = await Appointment.findById(req.params.id).populate("workshop", "name");
   if (!appointment) throw new ApiError(404, "Appointment not found.");
-  if (req.user.role !== "CUSTOMER" && !canAccessThread(req.user, appointment)) {
+  if (!canAccessThread(req.user, appointment)) {
     throw new ApiError(403, "You are not part of this conversation.");
   }
-  if (req.user.role === "CUSTOMER" && appointment.user.toString() !== req.user._id.toString()) {
-    throw new ApiError(403, "You can only message about your own appointment.");
+  if (appointment.status === "CANCELLED") {
+    throw new ApiError(400, "This appointment was cancelled, so the chat is closed.");
   }
 
   let image = { url: "", publicId: "" };
@@ -147,14 +185,17 @@ const sendCustomerMessage = asyncHandler(async (req, res) => {
     recipient: isCustomer ? null : appointment.user,
     text: trimmedText,
     image,
+    // the sender has obviously "read" their own message
+    readByCustomer: isCustomer,
+    readByStaff: !isCustomer,
   });
 
   // Email the customer a heads-up for staff messages (best-effort).
   if (!isCustomer) {
     const customer = await User.findById(appointment.user);
     if (customer?.email) {
-      try {
-        await sendAdvisorCustomerEmail({
+      await bestEffort(
+        sendAdvisorCustomerEmail({
           to: customer.email,
           name: customer.firstName,
           advisorName: `${req.user.firstName} ${req.user.lastName}`,
@@ -162,10 +203,10 @@ const sendCustomerMessage = asyncHandler(async (req, res) => {
           subject: subject || "New message about your repair",
           message: trimmedText || "Sent you a photo — open the Chat tab to view it.",
           imageUrl: image.url || null,
-        });
-      } catch (error) {
-        // Message is already saved and visible in-app even if SMTP is down.
-      }
+        }),
+      );
+      // (A failed/slow email is ignored: the message is already saved and
+      // visible in-app.)
     }
   }
 
@@ -184,19 +225,69 @@ const getConversation = asyncHandler(async (req, res) => {
     .populate("sender", "firstName lastName role profilePicture")
     .sort({ createdAt: 1 });
 
+  // Opening the thread marks the other side's messages as read.
+  if (req.user.role === "CUSTOMER") {
+    await Message.updateMany(
+      { appointment: appointment._id, senderRole: { $ne: "CUSTOMER" }, readByCustomer: false },
+      { $set: { readByCustomer: true } },
+    );
+  } else {
+    await Message.updateMany(
+      { appointment: appointment._id, senderRole: "CUSTOMER", readByStaff: false },
+      { $set: { readByStaff: true } },
+    );
+  }
+
   return sendResponse(res, 200, "Conversation fetched", messages);
 });
 
-// Customer's chat list: one entry per appointment that has messages.
+// Customer's chat list: one entry per appointment (so a customer can start the
+// conversation themselves), newest activity first. Shape:
+// [{ appointment: { _id, status, vehicle, workshop, services, appointmentDate },
+//    lastMessage, unreadCount }]
 const getMyConversations = asyncHandler(async (req, res) => {
-  const myAppointments = await Appointment.find({ user: req.user._id }).select("_id");
-  const messages = await Message.find({ appointment: { $in: myAppointments.map((a) => a._id) } })
-    .populate("sender", "firstName lastName role profilePicture")
-    .populate("workshop", "name")
-    .populate("appointment", "vehicle appointmentDate status")
+  const myAppointments = await Appointment.find({ user: req.user._id })
+    .populate("workshop", "name location image")
+    .populate("services", "name")
     .sort({ createdAt: -1 });
 
-  return sendResponse(res, 200, "Messages fetched", messages);
+  const rows = await Promise.all(
+    myAppointments.map(async (appointment) => {
+      const [lastMessage, unreadCount] = await Promise.all([
+        Message.findOne({ appointment: appointment._id })
+          .sort({ createdAt: -1 })
+          .populate("sender", "firstName lastName role"),
+        Message.countDocuments({
+          appointment: appointment._id,
+          senderRole: { $ne: "CUSTOMER" },
+          readByCustomer: false,
+        }),
+      ]);
+      // Cancelled repairs only stay in the list if there is history to read.
+      if (appointment.status === "CANCELLED" && !lastMessage) return null;
+      return {
+        appointment: {
+          _id: appointment._id,
+          status: appointment.status,
+          appointmentDate: appointment.appointmentDate,
+          vehicle: appointment.vehicle,
+          workshop: appointment.workshop,
+          services: appointment.services,
+        },
+        lastMessage,
+        unreadCount,
+      };
+    }),
+  );
+
+  const list = rows.filter(Boolean);
+  list.sort((a, b) => {
+    const ta = new Date(a.lastMessage?.createdAt || a.appointment.appointmentDate || 0);
+    const tb = new Date(b.lastMessage?.createdAt || b.appointment.appointmentDate || 0);
+    return tb - ta;
+  });
+
+  return sendResponse(res, 200, "Conversations fetched", list);
 });
 
 const createPaymentOrder = asyncHandler(async (req, res) => {
@@ -229,6 +320,8 @@ const createPaymentOrder = asyncHandler(async (req, res) => {
       throw new ApiError(400, "Final payment is available only after the repair is completed.");
     }
     if (appointment.finalPayment?.status === "PAID") {
+      // If the earlier invoice email failed, re-try it now.
+      if (!appointment.invoiceEmailedAt) await tryEmailInvoice(appointment._id);
       return sendResponse(res, 200, "Final payment is already paid.", {
         stage,
         alreadyPaid: true,
@@ -246,10 +339,13 @@ const createPaymentOrder = asyncHandler(async (req, res) => {
     payment.amount = 0;
     payment.method = "NO_BALANCE";
     payment.paidAt = new Date();
+    if (stage === "FINAL") {
+      appointment.payment = { status: "PAID", method: "NO_BALANCE", transactionId: null, paidAt: payment.paidAt };
+    }
     await appointment.save();
 
     if (stage === "FINAL") {
-      await generateAndEmailInvoice(appointment);
+      await tryEmailInvoice(appointment._id);
     }
 
     return sendResponse(res, 200, "No payment is due for this stage.", {
@@ -284,12 +380,20 @@ const createPaymentOrder = asyncHandler(async (req, res) => {
 });
 
 const generateAndEmailInvoice = async (appointmentIdOrDocument) => {
-  const appointment =
-    typeof appointmentIdOrDocument === "object" && appointmentIdOrDocument._id
-      ? appointmentIdOrDocument
-      : await Appointment.findById(appointmentIdOrDocument)
-          .populate("workshop", "name location")
-          .populate("services", "name category startingPrice estimatedTime icon");
+  // NOTE: a Mongoose ObjectId exposes an `_id` getter that returns itself, so
+  // the old `typeof x === "object" && x._id` check treated a bare id as a
+  // document, crashed on `appointment.save`, and (because the caller swallowed
+  // the error) the invoice email was silently never sent. Detect a real
+  // document explicitly instead.
+  const isDocument = appointmentIdOrDocument instanceof mongoose.Document;
+  const appointment = isDocument
+    ? appointmentIdOrDocument
+    : await Appointment.findById(appointmentIdOrDocument)
+        .populate("workshop", "name location")
+        .populate("services", "name category startingPrice estimatedTime icon");
+
+  if (!appointment) throw new Error("Appointment not found for invoice generation.");
+  if (appointment.invoiceEmailedAt) return false; // already delivered
 
   if (!appointment.invoiceNumber) {
     appointment.invoiceNumber = generateInvoiceNumber(appointment);
@@ -322,6 +426,21 @@ const generateAndEmailInvoice = async (appointmentIdOrDocument) => {
     serviceNames: populated.services.map((s) => s.name),
     attachmentBuffer: invoiceBuffer,
   });
+
+  populated.invoiceEmailedAt = new Date();
+  await populated.save();
+  return true;
+};
+
+// Fire-and-forget wrapper used right after the final payment is settled: the
+// payment must never fail because of SMTP, but a failure is now logged instead
+// of vanishing, and invoiceEmailedAt stays empty so it is retried later.
+const tryEmailInvoice = async (appointmentOrId) => {
+  try {
+    await generateAndEmailInvoice(appointmentOrId);
+  } catch (error) {
+    logger.error(`Invoice email failed for appointment ${appointmentOrId?._id || appointmentOrId}: ${error.message}`);
+  }
 };
 
 const verifyPayment = asyncHandler(async (req, res) => {
@@ -388,11 +507,8 @@ const verifyPayment = asyncHandler(async (req, res) => {
   await appointment.save();
 
   if (stage === "FINAL") {
-    try {
-      await generateAndEmailInvoice(appointment._id);
-    } catch (error) {
-      // Payment is already verified; invoice/email can be retried separately.
-    }
+    // Payment is already verified; never fail it because of email trouble.
+    await tryEmailInvoice(appointment._id);
   }
 
   return sendResponse(res, 200, "Payment verified successfully", {
@@ -426,6 +542,8 @@ const submitFeedback = asyncHandler(async (req, res) => {
 });
 
 export {
+  generateAndEmailInvoice,
+  tryEmailInvoice,
   getWorkshopAppointments,
   assignMechanic,
   uploadRepairPhoto,

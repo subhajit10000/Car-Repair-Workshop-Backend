@@ -15,7 +15,8 @@ const imageFileFilter = (req, file, cb) => {
 const uploadImage = multer({
   storage,
   fileFilter: imageFileFilter,
-  limits: { fileSize: 5 * 1024 * 1024 }, // 5MB
+  // Vercel serverless functions reject request bodies over 4.5MB, so cap at 4MB.
+  limits: { fileSize: 4 * 1024 * 1024 }, // 4MB
 });
 
 export default uploadImage;

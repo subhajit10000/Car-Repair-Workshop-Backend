@@ -18,17 +18,18 @@ import userRoute from "./routes/user.route.js";
 import stakeholderRoute from "./routes/stakeholder.route.js";
 import managerRoute from "./routes/manager.route.js";
 import analyticsRoute from "./routes/analytics.route.js";
+import connectDB from "./config/db.js";
 const App = express();
-// Vercel sits behind a proxy; needed for correct client IPs (rate limiting).
+// Behind Vercel/Render/Nginx the real client IP is in X-Forwarded-For. Without
+// this every user shares the proxy's IP (and one rate-limit bucket).
 App.set("trust proxy", 1);
 App.use(helmet()); // security
 
 App.use(
     cors({
-        // "*" combined with credentials: true is rejected by browsers, so if
-        // CLIENT_URL isn't set (env.CLIENT_URL === undefined), reflect the
-        // request's own origin instead of falling back to a wildcard.
-        origin: env.CLIENT_URL || true,
+        // Allow-list from CLIENT_URL (comma separated). If it isn't set, reflect
+        // the request's own origin — "*" can't be combined with credentials.
+        origin: env.CLIENT_ORIGINS.length ? env.CLIENT_ORIGINS : true,
         credentials: true,
     })
 );
@@ -45,6 +46,22 @@ if (env.NODE_ENV === "development") {
 App.get('/', (req, res) => {
     res.send('Authentication API running')
 })
+
+// Make sure MongoDB is connected before any /api route runs. Locally this is a
+// no-op after the first call; on Vercel it reuses the cached connection between
+// warm invocations (see config/db.js).
+App.use("/api", async (req, res, next) => {
+    try {
+        await connectDB();
+        next();
+    } catch (error) {
+        next(error);
+    }
+});
+
+App.get('/api/health', (req, res) => {
+    res.json({ success: true, status: "ok" });
+});
 App.use("/api/v1/auth", authRouter);
 App.use("/api/v1/services", serviceRouter);
 App.use("/api/v1/workshops", workshopRouter);

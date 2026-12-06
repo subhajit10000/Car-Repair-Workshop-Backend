@@ -4,8 +4,8 @@ import {
   logout,
 //   logoutAll,
 //   me,
-//   refreshToken,
-//   accessToken,
+  refreshToken,
+  accessToken,
   register,
   forgotPassword,
   resetPassword,
@@ -63,9 +63,14 @@ router.post(
   login,
 );
 
-// router.post("/refresh", refreshToken);
+// Exchange a refresh token (httpOnly cookie, or { refreshToken } in the body)
+// for a new access token. The frontend calls this automatically on a 401 —
+// without it, access tokens expire after 15 minutes and every request
+// (including chat polling) starts failing.
+router.post("/refresh", refreshToken);
+router.post("/refresh-token", refreshToken);
 
-// router.post("/access-token", accessToken);
+router.post("/access-token", accessToken);
 
 router.post("/logout", authMiddleware, logout);
 

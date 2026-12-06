@@ -13,6 +13,7 @@ import {
   sendInvoiceEmail,
 } from "../config/mailer.js";
 import { buildInvoicePdf, generateInvoiceNumber } from "../utils/invoice.js";
+import { tryEmailInvoice } from "./stakeholder.controller.js";
 
 // A WORKSHOP_MANAGER may only act on appointments booked at their own
 // workshop (feature 5/6). ADMIN can act on any appointment.
@@ -44,7 +45,7 @@ const bookAppointment = asyncHandler(async (req, res) => {
     throw new ApiError(404, "Workshop not found.");
   }
 
-  if (!workshop.isActive || workshop.status !== "Open") {
+  if (workshop.isActive === false || workshop.status !== "Open") {
     throw new ApiError(400, "This workshop is not currently accepting appointments.");
   }
 
@@ -52,28 +53,40 @@ const bookAppointment = asyncHandler(async (req, res) => {
     throw new ApiError(400, "At least one service must be selected.");
   }
 
-  const workshopServiceIds = new Set(
-    (workshop.services || []).map((id) => id.toString()),
-  );
-  const notOfferedHere = serviceIds.filter(
-    (id) => !workshopServiceIds.has(id.toString()),
-  );
-  if (notOfferedHere.length > 0) {
-    throw new ApiError(
-      400,
-      "One or more selected services are not offered at this workshop.",
-    );
-  }
-
+  // Fetch the requested services first, then decide whether each is offered at
+  // this workshop. The link may be stored on the workshop (services: [id]) or on
+  // the service (availableAt: [workshop id or workshop name]) — accept either.
   const services = await Service.find({
     _id: { $in: serviceIds },
-    isActive: true,
-  });
+    isActive: { $ne: false }, // hand-inserted docs may lack isActive
+  }).lean();
 
   if (services.length !== serviceIds.length) {
     throw new ApiError(
       400,
       "One or more selected services are invalid or unavailable.",
+    );
+  }
+
+  const workshopServiceIds = new Set(
+    (workshop.services || []).map((id) => id.toString()),
+  );
+  const workshopKeys = new Set([
+    workshop._id.toString(),
+    String(workshop.name || "").trim().toLowerCase(),
+  ]);
+  const offeredHere = (service) =>
+    workshopServiceIds.has(service._id.toString()) ||
+    (service.availableAt || []).some(
+      (entry) =>
+        workshopKeys.has(String(entry)) ||
+        workshopKeys.has(String(entry).trim().toLowerCase()),
+    );
+
+  if (!services.every(offeredHere)) {
+    throw new ApiError(
+      400,
+      "One or more selected services are not offered at this workshop.",
     );
   }
 
@@ -368,6 +381,22 @@ const updateAppointmentStatus = asyncHandler(async (req, res) => {
     }
   } catch (error) {
     logger.error(`Failed to send status email: ${error.message}`);
+  }
+
+  // If the estimate already covered the whole final cost there is nothing left
+  // for the customer to pay, so settle the final stage now and email the
+  // invoice immediately. Otherwise the invoice is emailed automatically the
+  // moment the remaining balance is paid (see verifyPayment).
+  if (status === "COMPLETED") {
+    const estimatePaid = Number(appointment.estimatePayment?.amount || appointment.estimatedCost || 0);
+    const balance = Math.max(Number(appointment.finalCost || 0) - estimatePaid, 0);
+    if (balance <= 0 && appointment.finalPayment?.status !== "PAID") {
+      const paidAt = new Date();
+      appointment.finalPayment = { status: "PAID", amount: 0, method: "NO_BALANCE", paidAt };
+      appointment.payment = { status: "PAID", method: "NO_BALANCE", transactionId: null, paidAt };
+      await appointment.save();
+      await tryEmailInvoice(appointment._id);
+    }
   }
 
   logger.info(

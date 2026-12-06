@@ -21,11 +21,6 @@ const workshopSchema = new mongoose.Schema(
       trim: true,
     },
 
-    distance: {
-      type: Number,
-      min: 0,
-    },
-
     rating: {
       type: Number,
       min: 0,

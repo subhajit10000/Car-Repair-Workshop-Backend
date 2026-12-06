@@ -164,6 +164,10 @@ const login = asyncHandler(async (req, res) => {
     {
       user,
       accessToken,
+      // Also returned in the body: the frontend and API live on different
+      // *.vercel.app sites, and browsers increasingly block cross-site cookies,
+      // so the httpOnly cookie alone can't be relied on for refreshing.
+      refreshToken,
     }
   );
 });
@@ -174,7 +178,7 @@ const login = asyncHandler(async (req, res) => {
 
 const refreshToken = asyncHandler(async (req, res) => {
   const incomingRefreshToken =
-    req.cookies?.refreshToken;
+    req.cookies?.refreshToken || req.body?.refreshToken;
 
   const {
     user,
@@ -205,6 +209,7 @@ const refreshToken = asyncHandler(async (req, res) => {
     {
       user,
       accessToken,
+      refreshToken: newRefreshToken,
     }
   );
 });
@@ -215,7 +220,7 @@ const refreshToken = asyncHandler(async (req, res) => {
 
 const accessToken = asyncHandler(async (req, res) => {
   const incomingRefreshToken =
-    req.cookies?.refreshToken;
+    req.cookies?.refreshToken || req.body?.refreshToken;
 
   const {
     user,
@@ -247,7 +252,7 @@ const accessToken = asyncHandler(async (req, res) => {
 
 const logout = asyncHandler(async (req, res) => {
   const incomingRefreshToken =
-    req.cookies?.refreshToken;
+    req.cookies?.refreshToken || req.body?.refreshToken;
 
   await logoutService(incomingRefreshToken);
 

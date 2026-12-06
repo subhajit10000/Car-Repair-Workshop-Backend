@@ -1,15 +1,6 @@
-// Vercel serverless entry point. All requests are rewritten here (see vercel.json).
-import App from "../src/app.js";
-import connectDB from "../src/config/db.js";
+// Vercel serverless entry. Vercel runs the exported Express app as a function;
+// vercel.json rewrites every path to it. The DB connection is created lazily
+// (and cached) by the middleware in src/app.js.
+import app from "../src/app.js";
 
-export default async function handler(req, res) {
-  try {
-    await connectDB(); // cached across warm invocations
-  } catch (err) {
-    console.error("MongoDB connection failed:", err.message);
-    return res
-      .status(503)
-      .json({ success: false, message: "Database unavailable" });
-  }
-  return App(req, res);
-}
+export default app;

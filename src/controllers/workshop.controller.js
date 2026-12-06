@@ -7,7 +7,11 @@ import Workshop from "../models/workshop.model.js";
 import User from "../models/user.model.js";
 
 const getAllWorkshops = asyncHandler(async (req, res) => {
-  const workshop = await Workshop.find({ isActive: true });
+  // See getAllServices: `$ne: false` so hand-inserted docs without an
+  // isActive field are still returned.
+  const workshop = await Workshop.find({ isActive: { $ne: false } })
+    .sort({ name: 1 })
+    .lean();
 
   return sendResponse(
     res,

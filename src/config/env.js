@@ -3,10 +3,12 @@ import dotenv from "dotenv";
 dotenv.config();
 
 const env = {
-    PORT: process.env.PORT || 5001,
+    PORT: process.env.PORT || 5000,
     NODE_ENV: process.env.NODE_ENV || "development",
 
     MONGO_URI: process.env.MONGO_URI,
+    // Optional: overrides the database name from MONGO_URI.
+    MONGO_DB_NAME: process.env.MONGO_DB_NAME,
     ACCESS_TOKEN_SECRET: process.env.ACCESS_TOKEN_SECRET,
     ACCESS_TOKEN_EXPIRES: process.env.ACCESS_TOKEN_EXPIRES || "15m",
 
@@ -26,8 +28,17 @@ const env = {
     JWT_ISSUER: process.env.JWT_ISSUER,
 
 
-    CLIENT_URL: process.env.CLIENT_URL,
+    // CLIENT_URL may hold several allowed frontend origins, comma separated:
+    //   https://my-app.vercel.app,https://www.mydomain.com
+    // CLIENT_URL (first one) is used for links in emails; CLIENT_ORIGINS for CORS.
+    // Trailing slashes are stripped (a trailing "/" makes CORS fail silently).
+    CLIENT_ORIGINS: (process.env.CLIENT_URL || "")
+        .split(",")
+        .map((u) => u.trim().replace(/\/+$/, ""))
+        .filter(Boolean),
 }
+
+env.CLIENT_URL = env.CLIENT_ORIGINS[0];
 
 const REQUIRED_KEYS = [
     "MONGO_URI",

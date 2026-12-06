@@ -7,7 +7,13 @@ import Service from "../models/service.model.js";
 import Workshop from "../models/workshop.model.js";
 
 const getAllServices = asyncHandler(async (req, res) => {
-  const services = await Service.find({ isActive: true });
+  // `$ne: false` (not `isActive: true`): documents inserted directly into
+  // MongoDB (Atlas/Compass/seed scripts) often have no isActive field at all,
+  // and `{ isActive: true }` silently excludes every one of them.
+  // lean() returns the raw stored documents, so nothing is cast away.
+  const services = await Service.find({ isActive: { $ne: false } })
+    .sort({ category: 1, name: 1 })
+    .lean();
 
   return sendResponse(
     res,
@@ -19,15 +25,21 @@ const getAllServices = asyncHandler(async (req, res) => {
 
 // A WORKSHOP_MANAGER may only touch services offered at their own workshop.
 // ADMIN can touch any service.
-const assertCanManageService = (req, service) => {
+const assertCanManageService = async (req, service) => {
   if (req.user.role === "ADMIN") return;
 
   if (!req.user.workshop) {
     throw new ApiError(403, "Your account isn't assigned to a workshop yet.");
   }
 
-  const offersHere = (service.availableAt || []).some(
-    (workshopId) => workshopId.toString() === req.user.workshop.toString(),
+  // availableAt may hold workshop ids or workshop names (see service.model.js).
+  const workshop = await Workshop.findById(req.user.workshop).select("name").lean();
+  const mine = new Set([
+    String(req.user.workshop),
+    String(workshop?.name || "").trim().toLowerCase(),
+  ]);
+  const offersHere = (service.availableAt || []).some((entry) =>
+    mine.has(String(entry).trim().toLowerCase()) || mine.has(String(entry)),
   );
 
   if (!offersHere) {
@@ -81,7 +93,7 @@ const updateService = asyncHandler(async (req, res) => {
     throw new ApiError(404, "Service not found.");
   }
 
-  assertCanManageService(req, service);
+  await assertCanManageService(req, service);
 
   const editableFields = [
     "name",
@@ -125,10 +137,12 @@ const deleteService = asyncHandler(async (req, res) => {
     return sendResponse(res, 200, "Service deleted successfully");
   }
 
-  assertCanManageService(req, service);
+  await assertCanManageService(req, service);
 
+  const ws = await Workshop.findById(req.user.workshop).select("name").lean();
+  const mine = new Set([String(req.user.workshop), String(ws?.name || "").trim().toLowerCase()]);
   service.availableAt = (service.availableAt || []).filter(
-    (workshopId) => workshopId.toString() !== req.user.workshop.toString(),
+    (entry) => !mine.has(String(entry).trim().toLowerCase()) && !mine.has(String(entry)),
   );
   if (service.availableAt.length === 0) {
     service.isActive = false;

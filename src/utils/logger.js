@@ -1,9 +1,6 @@
 import winston from "winston";
 import "winston-daily-rotate-file";
 
-// Vercel's filesystem is read-only, so only log to the console there.
-const isServerless = Boolean(process.env.VERCEL);
-
 const { combine, timestamp, json, errors } = winston.format;
 
 const logFormat = combine(
@@ -24,26 +21,27 @@ const logFormat = combine(
     json()
 );
 
+// Vercel's filesystem is read-only (except /tmp) and function logs already go
+// to the Vercel dashboard, so only add the rotating file transport locally.
+const transports = [new winston.transports.Console()];
+if (!process.env.VERCEL) {
+    transports.push(
+        new winston.transports.DailyRotateFile({
+            filename: "logs/application-%DATE%.log",
+            datePattern: "YYYY-MM-DD",
+            maxSize: "1m",
+            maxFiles: "14d",
+            zippedArchive: true,
+        })
+    );
+}
+
 const logger = winston.createLogger({
     level: process.env.NODE_ENV === "development" ? "debug" : "info",
 
     format: logFormat,
 
-    transports: [
-        new winston.transports.Console(),
-
-        ...(isServerless
-            ? []
-            : [
-                new winston.transports.DailyRotateFile({
-                    filename: "logs/application-%DATE%.log",
-                    datePattern: "YYYY-MM-DD",
-                    maxSize: "1m",
-                    maxFiles: "14d",
-                    zippedArchive: true,
-                }),
-            ]),
-    ],
+    transports,
 
     exitOnError: false,
 });

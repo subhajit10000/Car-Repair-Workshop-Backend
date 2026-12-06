@@ -22,10 +22,10 @@ router.patch("/appointments/:id/mechanic", authorize("ADMIN", "WORKSHOP_MANAGER"
 router.post("/appointments/:id/repair-photo", authorize("MECHANIC"), uploadImage.single("image"), uploadRepairPhoto);
 router.post("/appointments/:id/advisor-email", authorize("SERVICE_ADVISOR"), sendAdvisorMessage);
 
-// Feature 1: persisted advisor <-> customer conversation (with optional
-// images), visible to the customer from their "Community" page.
-router.post("/appointments/:id/messages", authorize("SERVICE_ADVISOR", "MECHANIC", "CUSTOMER"), uploadImage.single("image"), sendCustomerMessage);
-router.get("/appointments/:id/messages", authorize("SERVICE_ADVISOR", "MECHANIC", "WORKSHOP_MANAGER", "ADMIN", "CUSTOMER"), getConversation);
+// Persisted chat between a repair's SERVICE_ADVISOR and its CUSTOMER (text +
+// optional image). Mechanics, managers and admins are not part of the chat.
+router.post("/appointments/:id/messages", authorize("SERVICE_ADVISOR", "CUSTOMER"), uploadImage.single("image"), sendCustomerMessage);
+router.get("/appointments/:id/messages", authorize("SERVICE_ADVISOR", "CUSTOMER"), getConversation);
 router.get("/messages/my", authorize("CUSTOMER"), getMyConversations);
 
 router.post("/appointments/:id/payment/order", authorize("CUSTOMER"), createPaymentOrder);

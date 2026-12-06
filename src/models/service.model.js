@@ -39,12 +39,15 @@ const serviceSchema = new mongoose.Schema(
       trim: true,
     },
 
-    availableAt:[
-          {
-            type: mongoose.Schema.Types.ObjectId,
-            ref: "Workshop",
-          },
-        ],
+    // Where this service is offered. Stored data uses either Workshop ObjectIds
+    // (what the API writes) or workshop *names* (what hand-imported / seeded
+    // data and the frontend's serviceWorkshopLink helper use). A strict
+    // [ObjectId] schema silently DROPS the name strings when a document is
+    // loaded, so the field is Mixed to keep both shapes intact.
+    availableAt: {
+      type: [mongoose.Schema.Types.Mixed],
+      default: [],
+    },
 
     includes: [
       {

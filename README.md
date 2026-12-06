@@ -1,19 +1,14 @@
-# Backend (Express + MongoDB) — Vercel ready
+# Backend — deploy on Vercel
 
-## Local
-```
-cp .env.example .env   # fill in values
-npm install
-npm run dev
-```
+1. Vercel → **Add New → Project** → import this folder (set **Root Directory** to the backend folder if it is inside a monorepo). Framework preset: **Other**. No build command needed.
+2. **Settings → Environment Variables** (copy from `.env.example`). Required:
+   `MONGO_URI`, `ACCESS_TOKEN_SECRET`, `REFRESH_TOKEN_SECRET`, `CRYPTO_SECRET`, `JWT_ISSUER`, `JWT_AUDIENCE`,
+   `CLIENT_URL` (your frontend URL, no trailing slash; comma-separate several), `NODE_ENV=production`.
+   Optional: Cloudinary (chat/profile images), SMTP (emails), Razorpay.
+3. **MongoDB Atlas → Network Access**: allow `0.0.0.0/0` (Vercel has no fixed IPs).
+4. Make sure the **database name** is in `MONGO_URI` (`…mongodb.net/<dbname>?…`) or set `MONGO_DB_NAME`.
+   Without one Mongoose uses the empty `test` database — the app connects but returns no services/workshops.
+   The server logs `MongoDB connected -> db "<name>"` so you can confirm it.
+5. Deploy, then open `https://<backend>.vercel.app/api/health` → `{"success":true,"status":"ok"}`.
 
-## Deploy to Vercel
-1. Push this folder to a Git repo (or run `vercel` from this folder).
-2. Import it as a Vercel project — Framework Preset: **Other**. No build command needed.
-3. Add every variable from `.env.example` in Settings > Environment Variables.
-   - `CLIENT_URL` = your deployed frontend URL (no trailing slash).
-4. In MongoDB Atlas > Network Access, allow `0.0.0.0/0` (Vercel IPs are dynamic).
-5. Deploy. Your API is at `https://<project>.vercel.app/api/v1/...`.
-
-How it works: `vercel.json` rewrites every path to `api/index.js`, which reuses a cached
-Mongo connection and hands the request to the Express app. `src/server.js` is only for local dev.
+Local: `npm install && npm run dev` (port 5000).

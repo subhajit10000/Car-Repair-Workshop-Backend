@@ -37,6 +37,8 @@ const messageSchema = new mongoose.Schema(
 
     senderRole: {
       type: String,
+      // Chat is between the SERVICE_ADVISOR and the CUSTOMER only. The other roles
+      // stay in the enum so older stored messages still load.
       enum: ["CUSTOMER", "SERVICE_ADVISOR", "MECHANIC", "WORKSHOP_MANAGER", "ADMIN"],
       default: "SERVICE_ADVISOR",
     },
@@ -51,17 +53,24 @@ const messageSchema = new mongoose.Schema(
       url: { type: String, default: "" },
       publicId: { type: String, default: "" },
     },
+
+    // Read receipts, one per side of the advisor <-> customer chat.
+    readByCustomer: { type: Boolean, default: false },
+    readByStaff: { type: Boolean, default: false },
   },
   {
     timestamps: true,
   }
 );
 
-messageSchema.pre("validate", function (next) {
+// NOTE: Mongoose 9 no longer passes a `next` callback to middleware — hooks
+// must be (async) functions that throw. The old `function (next)` version
+// threw "next is not a function" on every Message.create(), which is why
+// no chat message could ever be saved.
+messageSchema.pre("validate", function () {
   if (!this.text?.trim() && !this.image?.url) {
-    return next(new Error("A message needs either text or an image."));
+    throw new Error("A message needs either text or an image.");
   }
-  next();
 });
 
 const Message = mongoose.model("Message", messageSchema);

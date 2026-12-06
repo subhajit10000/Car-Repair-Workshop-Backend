@@ -22,7 +22,6 @@ const authMiddleware = asyncHandler(async (req, res, next) => {
     const decoded = await verifyAccessToken(token);
 
     const user = await User.findById(decoded.id);
-    logger.info(user);
     if (!user) {
         throw new ApiError(401, "User not found.")
     }

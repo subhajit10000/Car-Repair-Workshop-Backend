@@ -104,6 +104,13 @@ const appointmentSchema = new mongoose.Schema(
       default: null,
     },
 
+    // Set once the invoice PDF has actually been emailed to the customer,
+    // so a failed send can be retried and a successful one is never repeated.
+    invoiceEmailedAt: {
+      type: Date,
+      default: null,
+    },
+
     // Every status transition, and who made it — lets a customer see repair
     // progress over time and gives the confirmation/progress emails an
     // audit trail to draw on.
